@@ -12,7 +12,9 @@ from core.config import get_settings
 from core.exceptions import WebhookSignatureError
 from core.logging import get_logger
 from storage.postgres_client import PostgresClient
-from tasks.celery_app import generate_pr_description_task, index_repo_task, respond_to_mention_task
+from tasks.celery_app import (
+    generate_pr_description_task, index_repo_task, purge_repo_task, respond_to_mention_task,
+)
 
 logger = get_logger("github_app.webhooks")
 
@@ -57,6 +59,18 @@ async def handle_installation(db: PostgresClient, payload: dict[str, Any]) -> di
         jobs.append(await _queue_indexing(db, repo, "install", None))
     logger.info("installation registered", extra={"installation_id": installation_id, "repos": len(jobs)})
     return {"queued_jobs": jobs}
+
+
+async def handle_removal(db: PostgresClient, payload: dict[str, Any], whole_installation: bool) -> dict[str, Any]:
+    """Access revoked: drop the repo rows now and purge vectors, graph and checkout in the background,
+    so code from a private repo is no longer stored or answerable."""
+    installation_id = payload["installation"]["id"]
+    removed = payload.get("repositories_removed") or payload.get("repositories") or []
+    deleted = await db.delete_repos([r["id"] for r in removed], installation_id if whole_installation else None)
+    for repo_id, full_name in deleted:
+        await _enqueue(purge_repo_task, repo_id, full_name)
+    logger.info("repositories removed", extra={"installation_id": installation_id, "repos": len(deleted)})
+    return {"purged": [full_name for _, full_name in deleted]}
 
 
 async def handle_push(db: PostgresClient, payload: dict[str, Any]) -> dict[str, Any]:
@@ -128,6 +142,10 @@ async def github_webhook(
         return await handle_installation(db, payload)
     if x_github_event == "installation_repositories" and action == "added":
         return await handle_installation(db, payload)
+    if x_github_event == "installation" and action == "deleted":
+        return await handle_removal(db, payload, whole_installation=True)
+    if x_github_event == "installation_repositories" and action == "removed":
+        return await handle_removal(db, payload, whole_installation=False)
     if x_github_event == "push":
         return await handle_push(db, payload)
     if x_github_event == "pull_request":

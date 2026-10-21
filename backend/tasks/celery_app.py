@@ -12,6 +12,7 @@ from core.config import get_settings
 from core.exceptions import CodeAgentError, GitHubAPIError, GitHubAuthError, LLMError, RepoNotIndexedError
 from core.logging import get_logger, repo_id_ctx, setup_logging
 from github_app.client import GitHubClient
+from indexing.cloner import remove_local_data
 from indexing.pipeline import run_indexing_pipeline
 from pr_generator.description_writer import run_pr_description
 from storage.chromadb_client import VectorStore
@@ -121,6 +122,22 @@ def respond_to_mention_task(
     kind: str = "issue_comment",
 ) -> dict[str, Any]:
     return asyncio.run(respond_to_mention(repo_full_name, number, comment_id, question, installation_id, kind))
+
+
+async def purge_repo(repo_id: str, full_name: str) -> None:
+    async with PostgresClient.session(max_size=2) as db:
+        # Same lock as indexing: an in-flight job for this repo finishes before its data is purged,
+        # so it cannot recreate the collection afterwards.
+        async with db.repo_lock(repo_id):
+            store = await VectorStore.connect()
+            await store.delete_collection(full_name)
+            await remove_local_data(full_name)
+    logger.info("repo data purged", extra={"repo_id": repo_id, "full_name": full_name})
+
+
+@celery_app.task(name="purge_repo")
+def purge_repo_task(repo_id: str, full_name: str) -> None:
+    asyncio.run(purge_repo(repo_id, full_name))
 
 
 @celery_app.task(name="cleanup_stale_jobs")

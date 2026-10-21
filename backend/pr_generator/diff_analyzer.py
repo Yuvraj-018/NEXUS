@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -57,6 +58,8 @@ class PRDiffAnalysis:
 
 SymbolKey = tuple[str, str | None, str]
 
+_MEMBER_POINTER = re.compile(r"^[ \t]*\.\.\. \S+ \(L\d+-L\d+\)\n?", re.MULTILINE)
+
 
 def _symbol_map(repo_full_name: str, path: str, source: str | None) -> dict[SymbolKey, list[CodeChunk]]:
     spec = spec_for_path(path)
@@ -88,9 +91,14 @@ def diff_symbols(
             new_content=text(new_chunks) if new_chunks else None,
         )
 
+    def semantic(chunks: list[CodeChunk]) -> str:
+        # Class skeletons list their members as "... name (Lx-Ly)" pointers; adding or moving a method
+        # changes those lines without changing the class, and the method is reported on its own.
+        return _MEMBER_POINTER.sub("", text(chunks))
+
     added = [change(k, None, v) for k, v in new.items() if k not in old]
     deleted = [change(k, v, None) for k, v in old.items() if k not in new]
-    modified = [change(k, old[k], v) for k, v in new.items() if k in old and text(old[k]) != text(v)]
+    modified = [change(k, old[k], v) for k, v in new.items() if k in old and semantic(old[k]) != semantic(v)]
     return added, modified, deleted
 
 
