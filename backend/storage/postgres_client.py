@@ -133,6 +133,21 @@ class PostgresClient:
             repo_id, chunk_count,
         )
 
+    async def delete_repos(self, github_repo_ids: list[int], installation_id: int | None = None) -> list[tuple[str, str]]:
+        """Delete repos (cascading to jobs, PR comments and query history); returns (repo_id, full_name) pairs.
+
+        With installation_id, every repo of that installation goes, for uninstalls whose payload omits the list.
+        """
+        rows = await self._fetch(
+            """
+            DELETE FROM repos
+            WHERE github_repo_id = ANY($1::bigint[]) OR ($2::bigint IS NOT NULL AND installation_id = $2)
+            RETURNING id, full_name
+            """,
+            github_repo_ids, installation_id,
+        )
+        return [(str(r["id"]), r["full_name"]) for r in rows]
+
     # ---- indexing jobs ---------------------------------------------------------
 
     async def create_job(self, repo_id: str, triggered_by: str, commit_sha: str | None = None) -> str:

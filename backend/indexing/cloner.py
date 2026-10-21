@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import re
+import shutil
 from pathlib import Path
 
 from git import GitCommandError, InvalidGitRepositoryError, Repo
@@ -53,6 +54,18 @@ def _sync(full_name: str, branch: str, dest: Path, token: str | None) -> str:
         return repo.head.commit.hexsha
     except (GitCommandError, InvalidGitRepositoryError, OSError, ValueError) as exc:
         raise CloneError(_redact(f"git sync of {full_name}@{branch} failed: {exc}")) from None
+
+
+async def remove_local_data(full_name: str) -> None:
+    """Delete the checkout and code graph of a repo the App can no longer access."""
+    owner, name = full_name.split("/", 1)
+    root = repo_root(owner, name)
+    if not root.exists():
+        return
+    try:
+        await asyncio.to_thread(shutil.rmtree, root)
+    except OSError as exc:
+        raise CloneError(f"could not remove local data for {full_name}: {exc}") from exc
 
 
 async def clone_or_pull(full_name: str, branch: str, token: str | None) -> tuple[Path, str]:

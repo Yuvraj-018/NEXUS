@@ -91,6 +91,14 @@ class VectorStore:
         except _VECTOR_ERRORS as exc:
             raise VectorStoreError(f"collection access failed for {repo_full_name}: {exc}") from exc
 
+    async def delete_collection(self, repo_full_name: str) -> None:
+        try:
+            await self._client.delete_collection(collection_name(repo_full_name))
+        except NotFoundError:
+            return
+        except _VECTOR_ERRORS as exc:
+            raise VectorStoreError(f"deleting collection for {repo_full_name} failed: {exc}") from exc
+
     async def collection_exists(self, repo_full_name: str) -> bool:
         try:
             await self._collection(repo_full_name)
