@@ -13,6 +13,14 @@ curl localhost:8090/api/health
 The first start pulls `nomic-embed-text`, plus `qwen2.5:7b` unless `OLLAMA_PULL_LLM=false`. The backend waits until the embedding model is ready.
 GitHub App registration is covered in [GITHUB_APP_SETUP.md](GITHUB_APP_SETUP.md).
 
+## Web UI
+
+`docker compose up` also serves the UI on <http://localhost:3000>: a landing page with the animated architecture, and the chat at `/app`. For frontend development:
+
+```bash
+cd frontend && npm install && npm run dev
+```
+
 ## API
 
 | Method | Path | Purpose |

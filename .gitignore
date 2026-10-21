@@ -16,3 +16,6 @@ venv/
 # Frontend
 node_modules/
 .next/
+
+# Local tooling
+.claude/
