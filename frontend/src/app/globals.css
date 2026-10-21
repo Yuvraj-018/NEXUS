@@ -1,0 +1,190 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+@import "shadcn/tailwind.css";
+
+@custom-variant dark (&:is(.dark *));
+
+@theme {
+  --font-sans: "Mona Sans Variable", ui-sans-serif, system-ui, sans-serif;
+  --font-heading: "Mona Sans Variable", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "Monaspace Neon", ui-monospace, "SFMono-Regular", Menlo, monospace;
+}
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+
+  --color-surface: var(--surface);
+  --color-raised: var(--raised);
+  --color-question: var(--question);
+  --color-orange: var(--orange);
+  --color-orange-soft: var(--orange-soft);
+  --color-success: var(--success);
+  --color-attention: var(--attention);
+  --color-faint: var(--faint);
+
+  --radius-sm: calc(var(--radius) * 0.6);
+  --radius-md: calc(var(--radius) * 0.8);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) * 1.4);
+}
+
+/* Dark-only. Black canvas, grey for the user's side of the conversation, Groq orange as the one accent. */
+:root {
+  --background: #000000;
+  --foreground: #e6edf3;
+  --surface: #0b0b0b;
+  --raised: #141414;
+  --question: #1e1e1e;
+  --card: #0b0b0b;
+  --card-foreground: #e6edf3;
+  --popover: #111111;
+  --popover-foreground: #e6edf3;
+  --primary: #f55036;
+  --primary-foreground: #120502;
+  --secondary: #1e1e1e;
+  --secondary-foreground: #e6edf3;
+  --muted: #141414;
+  --muted-foreground: #8b949e;
+  --faint: #5c636b;
+  --accent: #1e1e1e;
+  --accent-foreground: #e6edf3;
+  --destructive: #f85149;
+  --border: #242424;
+  --input: #2a2a2a;
+  --ring: #f55036;
+  --orange: #f55036;
+  --orange-soft: rgb(245 80 54 / 0.12);
+  --success: #3fb950;
+  --attention: #d29922;
+  --radius: 0.5rem;
+  color-scheme: dark;
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+  }
+  html {
+    @apply font-sans;
+  }
+  body {
+    @apply bg-background text-foreground antialiased;
+  }
+  ::selection {
+    background: rgb(245 80 54 / 0.35);
+  }
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: #2e2e2e transparent;
+  }
+  button:not(:disabled),
+  [role="button"]:not(:disabled) {
+    cursor: pointer;
+  }
+}
+
+/* Shiki output: keep GitHub's token colours, drop its background so code sits on our surfaces. */
+.shiki,
+.shiki span {
+  background-color: transparent !important;
+}
+.shiki {
+  font-family: var(--font-mono);
+  font-size: 0.8125rem;
+  line-height: 1.65;
+}
+.code-lines code {
+  counter-reset: line;
+}
+.code-lines .line::before {
+  counter-increment: line;
+  content: counter(line);
+  display: inline-block;
+  width: 2.75rem;
+  padding-right: 1rem;
+  text-align: right;
+  color: var(--faint);
+  user-select: none;
+}
+.code-lines .line {
+  display: inline-block;
+  width: 100%;
+}
+.code-lines .line.cited {
+  background: var(--orange-soft);
+  box-shadow: inset 2px 0 0 var(--orange);
+}
+
+/* GSAP ScrollSmoother: the wrapper is fixed and the content is translated. */
+#smooth-wrapper {
+  overflow: hidden;
+}
+
+/* Markdown answers */
+.answer {
+  line-height: 1.7;
+}
+.answer p {
+  margin: 0.75rem 0;
+}
+.answer h1,
+.answer h2,
+.answer h3 {
+  font-weight: 600;
+  margin: 1.5rem 0 0.5rem;
+}
+.answer h2 {
+  font-size: 1.05rem;
+}
+.answer ul,
+.answer ol {
+  margin: 0.5rem 0;
+  padding-left: 1.4rem;
+}
+.answer ul {
+  list-style: disc;
+}
+.answer ol {
+  list-style: decimal;
+}
+.answer li {
+  margin: 0.25rem 0;
+}
+.answer :not(pre) > code {
+  font-family: var(--font-mono);
+  font-size: 0.85em;
+  background: var(--raised);
+  border: 1px solid var(--border);
+  border-radius: 0.3rem;
+  padding: 0.05rem 0.35rem;
+}
+.answer strong {
+  font-weight: 600;
+  color: #fff;
+}
+.answer table {
+  font-size: 0.875rem;
+  margin: 0.75rem 0;
+}
+.answer th,
+.answer td {
+  border: 1px solid var(--border);
+  padding: 0.35rem 0.6rem;
+}
