@@ -80,6 +80,21 @@ class Settings(BaseSettings):
     log_level: str = "INFO"
     cors_origins: list[str] = Field(default_factory=lambda: ["http://localhost:3000"])
 
+    # Web sign-in: GitHub OAuth through the GitHub App's own client credentials
+    github_client_id: str = ""
+    github_client_secret: str = ""
+    github_oauth_url: str = "https://github.com/login/oauth"
+    oauth_redirect_uri: str = "http://localhost:8090/auth/callback"
+    oauth_scope: str = "read:user repo"
+    oauth_state_ttl_seconds: int = 600
+    frontend_url: str = "http://localhost:3000"
+    # Named JWT_SECRET_KEY in .env for continuity; no JWTs are issued. It derives the key that encrypts
+    # each user's GitHub token inside their Redis session.
+    jwt_secret_key: str = ""
+    session_ttl_seconds: int = 28800
+    session_cookie_secure: bool = False
+    permission_cache_seconds: int = 900
+
     @property
     def asyncpg_dsn(self) -> str:
         # asyncpg speaks plain postgresql:// — strip the SQLAlchemy dialect suffix if present.
