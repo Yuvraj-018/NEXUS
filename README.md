@@ -1,0 +1,39 @@
+# Codebase Intelligence Agent
+
+A self-hosted GitHub App with an API that indexes repositories with AST-aware chunking. It answers questions about the code with citations and writes PR descriptions.
+
+## Run
+
+```bash
+cp .env.example .env            # fill in GITHUB_APP_ID, GITHUB_WEBHOOK_SECRET, GROQ_API_KEY, POSTGRES_PASSWORD
+docker compose up -d --build    # add -f docker-compose.gpu.yml for NVIDIA GPU passthrough to Ollama
+curl localhost:8090/api/health
+```
+
+The first start pulls `nomic-embed-text`, plus `qwen2.5:7b` unless `OLLAMA_PULL_LLM=false`. The backend waits until the embedding model is ready.
+GitHub App registration is covered in [GITHUB_APP_SETUP.md](GITHUB_APP_SETUP.md).
+
+## API
+
+| Method | Path | Purpose |
+|---|---|---|
+| POST | `/webhook` | GitHub App webhook receiver (HMAC-SHA256 verified) |
+| POST | `/api/repos/index` | `{"repo_full_name": "psf/requests"}`: register a repo and queue indexing (public repos work without an installation) |
+| GET | `/api/repos` | Registered repos and their index status |
+| GET | `/api/repos/{id}/status` | Chunk count, graph size, last indexed commit, job history |
+| POST | `/api/query` | `{"repo_full_name": "...", "query": "..."}`: answer with citations |
+| GET | `/api/health` | Checks Postgres, Redis, ChromaDB and Ollama separately |
+
+## Verify
+
+Send a signed test webhook. It should return `200 {"pong": true}`:
+
+```bash
+BODY='{"zen":"test"}'; SIG=$(printf '%s' "$BODY" | openssl dgst -sha256 -hmac "$GITHUB_WEBHOOK_SECRET" | sed 's/^.* //'); curl -s -X POST localhost:8090/webhook -H "X-GitHub-Event: ping" -H "X-Hub-Signature-256: sha256=$SIG" -d "$BODY"
+```
+
+Run the end-to-end suite. It indexes `psf/requests`, runs 5 queries and generates a PR description:
+
+```bash
+docker compose exec backend python -m tests.e2e_test
+```
