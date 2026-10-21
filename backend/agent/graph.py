@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
 from functools import lru_cache
 from typing import Any
 
@@ -64,6 +65,46 @@ def initial_state(repo_full_name: str, query: str) -> AgentState:
         final_answer="",
         citations=[],
     )
+
+
+def _stage_event(node: str, update: dict[str, Any]) -> dict[str, Any]:
+    """Compact, UI-facing summary of what a node just did."""
+    if node == "intent_router":
+        return {"stage": "intent", "intent": update.get("intent"), "target_symbol": update.get("target_symbol"),
+                "queries": update.get("search_queries", [])[1:]}
+    if node == "retrieval":
+        return {"stage": "retrieval", "new_chunks": len(update.get("retrieved_chunks", []))}
+    if node == "graph_traversal":
+        return {"stage": "traversal", "added": len(update.get("traversed_chunks", []))}
+    if node == "reflection":
+        return {"stage": "reflection", "needs_more": bool(update.get("needs_more")),
+                "note": str(update.get("reflection", ""))[:300]}
+    return {"stage": "synthesis"}
+
+
+async def stream_query(store: VectorStore, repo_full_name: str, query: str) -> AsyncIterator[dict[str, Any]]:
+    """Yields {"event": "status"|"token"|"done", "data": {...}} while the agent runs."""
+    if not await store.collection_exists(repo_full_name):
+        raise RepoNotIndexedError(f"{repo_full_name} is not indexed yet")
+    summary: dict[str, Any] = {"intent": "", "iterations": 0, "chunks_considered": 0,
+                               "final_answer": "", "citations": []}
+    async for mode, chunk in build_agent().astream(
+        initial_state(repo_full_name, query),
+        config={"configurable": {"vector_store": store}, "recursion_limit": 50},
+        stream_mode=["updates", "custom"],
+    ):
+        if mode == "custom":
+            yield {"event": "token", "data": {"text": chunk["token"]}}
+            continue
+        for node, update in chunk.items():
+            update = update or {}
+            summary["intent"] = update.get("intent", summary["intent"])
+            summary["iterations"] = update.get("iteration", summary["iterations"])
+            summary["chunks_considered"] += len(update.get("retrieved_chunks", [])) + len(update.get("traversed_chunks", []))
+            if node == "synthesizer":
+                summary["final_answer"], summary["citations"] = update["final_answer"], update["citations"]
+            yield {"event": "status", "data": _stage_event(node, update)}
+    yield {"event": "done", "data": summary}
 
 
 async def run_query(store: VectorStore, repo_full_name: str, query: str) -> dict[str, Any]:

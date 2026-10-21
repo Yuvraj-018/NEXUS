@@ -78,6 +78,7 @@ class Settings(BaseSettings):
     pr_patch_char_budget: int = 12_000
 
     log_level: str = "INFO"
+    cors_origins: list[str] = Field(default_factory=lambda: ["http://localhost:3000"])
 
     @property
     def asyncpg_dsn(self) -> str:

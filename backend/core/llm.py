@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+from collections.abc import AsyncIterator
 from typing import Any
 
 import httpx
@@ -104,6 +105,63 @@ async def chat(messages: list[Message], *, json_mode: bool = False, temperature:
                 except LLMError as exc:
                     logger.warning("groq model failed, falling back", extra={"model": model, "error": str(exc)})
     return normalize_text(await _ollama(messages, json_mode, temperature, max_tokens))
+
+
+async def _groq_stream(client: httpx.AsyncClient, model: str, messages: list[Message], temperature: float,
+                       max_tokens: int) -> AsyncIterator[str]:
+    s = get_settings()
+    body: dict[str, Any] = {
+        "model": model, "messages": messages, "temperature": temperature, "max_tokens": max_tokens, "stream": True,
+    }
+    if s.groq_reasoning_effort:
+        body["reasoning_effort"] = s.groq_reasoning_effort
+    async with client.stream("POST", s.groq_api_url, json=body,
+                             headers={"Authorization": f"Bearer {s.groq_api_key}"}) as response:
+        if response.status_code != 200:
+            detail = (await response.aread()).decode("utf-8", errors="replace")[:300]
+            error = LLMRateLimitError if response.status_code in _RETRYABLE_STATUS else LLMError
+            raise error(f"Groq {model} returned {response.status_code}: {detail}")
+        async for line in response.aiter_lines():
+            if not line.startswith("data: "):
+                continue
+            data = line[len("data: "):]
+            if data == "[DONE]":
+                return
+            try:
+                delta = json.loads(data)["choices"][0]["delta"].get("content")
+            except (json.JSONDecodeError, KeyError, IndexError) as exc:
+                raise LLMError(f"malformed Groq stream chunk from {model}: {_describe(exc)}") from exc
+            if delta:
+                yield delta
+
+
+async def chat_stream(messages: list[Message], *, temperature: float = 0.1, max_tokens: int = 2048,
+                      fast: bool = False) -> AsyncIterator[str]:
+    """Like chat(), but yields text as it is generated.
+
+    Fallback (retry, other model, Ollama) only happens before the first token: once text has reached the
+    caller, a broken stream is raised instead of silently restarting with different wording.
+    """
+    s = get_settings()
+    if s.groq_api_key:
+        preferred, other = (s.groq_fallback_model, s.groq_model) if fast else (s.groq_model, s.groq_fallback_model)
+        async with httpx.AsyncClient(timeout=s.llm_timeout_seconds) as client:
+            for model, attempts in ((preferred, s.llm_max_retries), (other, 1)):
+                for attempt in range(attempts):
+                    started = False
+                    try:
+                        async for delta in _groq_stream(client, model, messages, temperature, max_tokens):
+                            started = True
+                            yield normalize_text(delta)
+                        return
+                    except (LLMError, httpx.HTTPError) as exc:
+                        if started:
+                            raise LLMError(f"Groq {model} stream broke mid-answer: {_describe(exc)}") from exc
+                        logger.warning("groq stream failed before first token",
+                                       extra={"model": model, "attempt": attempt + 1, "error": _describe(exc)})
+                        if attempt < attempts - 1:
+                            await asyncio.sleep(min(2 ** attempt, _MAX_BACKOFF_SECONDS))
+    yield normalize_text(await _ollama(messages, False, temperature, max_tokens))
 
 
 async def chat_json(messages: list[Message], *, temperature: float = 0.0, max_tokens: int = 1024,

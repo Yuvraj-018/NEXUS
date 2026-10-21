@@ -3,9 +3,11 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from langgraph.config import get_stream_writer
+
 from agent.state import AgentState, all_chunks, format_context
 from core.config import get_settings
-from core.llm import chat
+from core.llm import chat_stream
 from core.logging import get_logger
 
 logger = get_logger("agent.synthesizer")
@@ -63,14 +65,20 @@ async def synthesizer_node(state: AgentState) -> dict[str, Any]:
             "citations": [],
         }
     context = format_context(chunks, get_settings().llm_context_char_budget)
-    answer = await chat(
+    # Tokens go to the custom stream as they arrive (a no-op unless the caller streams "custom" mode).
+    writer = get_stream_writer()
+    parts: list[str] = []
+    async for delta in chat_stream(
         [
             {"role": "system", "content": SYSTEM_PROMPT},
             {"role": "user", "content": f"Question: {state['query']}\n\nCode excerpts:\n\n{context}"},
         ],
         temperature=0.2,
         max_tokens=2500,
-    )
+    ):
+        parts.append(delta)
+        writer({"token": delta})
+    answer = "".join(parts)
     answer = CITATION.sub(lambda m: f"[{m.group(1)}:{m.group(2)}-{m.group(3)}]", answer)
     citations = extract_citations(answer, chunks)
     logger.info("answer synthesised", extra={"chunks": len(chunks), "citations": len(citations)})

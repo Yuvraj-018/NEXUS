@@ -1,20 +1,23 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import time
 from collections.abc import AsyncIterator, Awaitable
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Any
 from uuid import UUID
 
 import httpx
 import redis.asyncio as aioredis
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import JSONResponse
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 from redis.exceptions import RedisError
 
-from agent.graph import run_query
+from agent.graph import run_query, stream_query
 from core.config import get_settings
 from core.exceptions import (
     CodeAgentError, ConfigurationError, DatabaseError, GitHubAPIError, GitHubAuthError, LLMError,
@@ -24,6 +27,8 @@ from core.logging import get_logger, setup_logging
 from github_app.auth import get_repo_installation_id
 from github_app.client import GitHubClient
 from github_app.webhooks import router as webhook_router
+from indexing.ast_parser import spec_for_path
+from indexing.cloner import checkout_dir
 from storage.chromadb_client import VectorStore
 from storage.graph_db import GraphDB
 from storage.postgres_client import PostgresClient
@@ -48,6 +53,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
 
 app = FastAPI(title="Codebase Intelligence Agent", version="0.1.0", lifespan=lifespan)
+app.add_middleware(
+    CORSMiddleware, allow_origins=settings.cors_origins, allow_methods=["GET", "POST"], allow_headers=["Content-Type"],
+)
 app.include_router(webhook_router)
 
 _STATUS_FOR: list[tuple[type[CodeAgentError], int]] = [
@@ -152,16 +160,79 @@ async def repo_status(repo_id: UUID, request: Request) -> dict[str, Any]:
 @app.post("/api/query", response_model=QueryResponse)
 async def query(body: QueryRequest, request: Request) -> QueryResponse:
     db: PostgresClient = request.app.state.db
-    repo = await db.get_repo_by_full_name(body.repo_full_name)
-    if repo is None:
-        raise RepoNotFoundError(f"{body.repo_full_name} is not registered")
-    if repo["indexed_at"] is None:
-        raise RepoNotIndexedError("Repository not indexed yet")
+    repo = await _queryable_repo(db, body.repo_full_name)
     started = time.perf_counter()
     result = await run_query(await vector_store(request), repo["full_name"], body.query)
     latency_ms = int((time.perf_counter() - started) * 1000)
     await db.record_query(str(repo["id"]), body.query, result["final_answer"], result["citations"], latency_ms)
     return QueryResponse(**result, latency_ms=latency_ms)
+
+
+async def _queryable_repo(db: PostgresClient, full_name: str) -> dict[str, Any]:
+    repo = await db.get_repo_by_full_name(full_name)
+    if repo is None:
+        raise RepoNotFoundError(f"{full_name} is not registered")
+    if repo["indexed_at"] is None:
+        raise RepoNotIndexedError("Repository not indexed yet")
+    return repo
+
+
+def _sse(event: str, data: dict[str, Any]) -> str:
+    return f"event: {event}\ndata: {json.dumps(data, default=str)}\n\n"
+
+
+@app.post("/api/query/stream")
+async def query_stream(body: QueryRequest, request: Request) -> StreamingResponse:
+    """Server-Sent Events: `status` per agent stage, `token` per answer delta, then `done` (or `error`)."""
+    db: PostgresClient = request.app.state.db
+    # Validate before the stream opens so these failures are ordinary HTTP errors, not SSE events.
+    repo = await _queryable_repo(db, body.repo_full_name)
+    store = await vector_store(request)
+
+    async def events() -> AsyncIterator[str]:
+        started = time.perf_counter()
+        try:
+            async for item in stream_query(store, repo["full_name"], body.query):
+                if item["event"] == "done":
+                    item["data"]["latency_ms"] = int((time.perf_counter() - started) * 1000)
+                    await db.record_query(str(repo["id"]), body.query, item["data"]["final_answer"],
+                                          item["data"]["citations"], item["data"]["latency_ms"])
+                yield _sse(item["event"], item["data"])
+        except CodeAgentError as exc:
+            logger.error("streamed query failed", extra={"error_type": type(exc).__name__, "error": str(exc)})
+            yield _sse("error", {"detail": str(exc), "error": type(exc).__name__})
+
+    return StreamingResponse(
+        events(), media_type="text/event-stream", headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
+def _read_checkout_file(root: Path, relative: str) -> str | None:
+    target = (root / relative).resolve()
+    if ".git" in Path(relative).parts or not target.is_relative_to(root.resolve()) or not target.is_file():
+        return None
+    if target.stat().st_size > settings.max_file_size_bytes:
+        return None
+    return target.read_text(encoding="utf-8", errors="replace")
+
+
+@app.get("/api/repos/{repo_id}/file")
+async def repo_file(repo_id: UUID, path: str, request: Request) -> dict[str, Any]:
+    """A file from the indexed checkout, so citations open at exactly the code the answer was built from."""
+    db: PostgresClient = request.app.state.db
+    repo = await db.get_repo(str(repo_id))
+    content = await asyncio.to_thread(_read_checkout_file, checkout_dir(repo["owner"], repo["name"]), path)
+    if content is None:
+        raise HTTPException(status_code=404, detail=f"{path} not found in the indexed checkout")
+    commit = await db.latest_indexed_commit(str(repo_id)) or repo["default_branch"]
+    spec = spec_for_path(path)
+    return {
+        "path": path,
+        "content": content,
+        "language": spec.name if spec else "text",
+        "commit_sha": commit,
+        "github_url": f"{settings.github_web_url.rstrip('/')}/{repo['full_name']}/blob/{commit}/{path}",
+    }
 
 
 async def _check(name: str, probe: Awaitable[Any]) -> tuple[str, dict[str, Any]]:
