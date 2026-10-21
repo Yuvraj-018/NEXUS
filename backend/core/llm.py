@@ -18,10 +18,10 @@ Message = dict[str, str]
 _RETRYABLE_STATUS = {429, 500, 502, 503, 504}
 _MAX_BACKOFF_SECONDS = 10.0
 _JSON_OBJECT = re.compile(r"\{.*\}", re.DOTALL)
-# gpt-oss emits zero-width spaces and non-breaking hyphens, which break `[path:10-20]` citation parsing
-# and copy-paste of identifiers.
+# gpt-oss emits zero-width spaces, non-breaking hyphens and 【lenticular】 brackets, which break
+# `[path:10-20]` citation parsing and copy-paste of identifiers.
 _ZERO_WIDTH = re.compile("[​‌‍⁠﻿]")
-_UNICODE_HYPHENS = str.maketrans({"‐": "-", "‑": "-"})
+_UNICODE_HYPHENS = str.maketrans({"‐": "-", "‑": "-", "【": "[", "】": "]"})
 
 
 def normalize_text(text: str) -> str:
