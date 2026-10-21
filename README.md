@@ -21,6 +21,13 @@ GitHub App registration is covered in [GITHUB_APP_SETUP.md](GITHUB_APP_SETUP.md)
 cd frontend && npm install && npm run dev
 ```
 
+## Authentication
+
+The UI and every `/api/*` route except `/api/health` require signing in with GitHub (see step 7 of [GITHUB_APP_SETUP.md](GITHUB_APP_SETUP.md)).
+- **Sessions:** server-side in Redis, sent as an HttpOnly cookie.
+- **Per-repo access:** checked against GitHub with the user's own token, cached for 15 minutes, and denied whenever GitHub can't be reached.
+- **Webhooks:** `/webhook` is authenticated by its HMAC signature instead.
+
 ## API
 
 | Method | Path | Purpose |
@@ -30,7 +37,8 @@ cd frontend && npm install && npm run dev
 | GET | `/api/repos` | Registered repos and their index status |
 | GET | `/api/repos/{id}/status` | Chunk count, graph size, last indexed commit, job history |
 | POST | `/api/query` | `{"repo_full_name": "...", "query": "..."}`: answer with citations |
-| GET | `/api/health` | Checks Postgres, Redis, ChromaDB and Ollama separately |
+| GET | `/api/health` | Checks Postgres, Redis, ChromaDB and Ollama separately (no sign-in needed) |
+| GET | `/auth/login`, `/auth/callback`, `/auth/logout`, `/auth/me` | GitHub sign-in flow and current user |
 
 ## Verify
 

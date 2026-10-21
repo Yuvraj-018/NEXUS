@@ -8,6 +8,7 @@ import { Chat, type Message } from "@/components/app/Chat";
 import { CodeViewer } from "@/components/app/CodeViewer";
 import { Sidebar } from "@/components/app/Sidebar";
 import { STATUS_LABEL, StatusDot } from "@/components/app/StatusDot";
+import { UserMenu } from "@/components/user-menu";
 import { listRepos, streamQuery, type Repo } from "@/lib/api";
 
 type AssistantMessage = Extract<Message, { role: "assistant" }>;
@@ -152,6 +153,8 @@ export default function Workspace() {
           ) : (
             <p className="flex-1 text-sm text-muted-foreground">{emptyMessage}</p>
           )}
+          <span aria-hidden className="mx-1 h-6 w-px bg-border" />
+          <UserMenu />
         </header>
         {repo ? (
           <Chat

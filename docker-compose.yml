@@ -89,6 +89,9 @@ services:
       context: ./frontend
       args:
         NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:8090}
+    environment:
+      # Server-side session checks call the backend over the compose network, not via localhost.
+      API_INTERNAL_URL: http://backend:8090
     ports: ["3000:3000"]
     depends_on: [backend]
     networks: [codeagent_net]

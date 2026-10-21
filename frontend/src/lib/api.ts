@@ -1,4 +1,7 @@
-export const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8090";
+import { authFetch } from "@/lib/auth";
+import { API_URL } from "@/lib/api-url";
+
+export { API_URL };
 
 export type IndexStatus = "pending" | "indexing" | "complete" | "failed";
 
@@ -51,10 +54,7 @@ export type StreamEvent =
   | { event: "error"; data: { detail: string; error: string } };
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(`${API_URL}${path}`, {
-    ...init,
-    headers: { "Content-Type": "application/json", ...init?.headers },
-  });
+  const response = await authFetch(`${API_URL}${path}`, init);
   if (!response.ok) {
     const body = await response.json().catch(() => ({}));
     throw new Error(body.detail ?? `Request failed with ${response.status}`);
@@ -79,9 +79,8 @@ export async function* streamQuery(
   query: string,
   signal: AbortSignal,
 ): AsyncGenerator<StreamEvent> {
-  const response = await fetch(`${API_URL}/api/query/stream`, {
+  const response = await authFetch(`${API_URL}/api/query/stream`, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ repo_full_name, query }),
     signal,
   });
