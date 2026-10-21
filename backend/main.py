@@ -11,16 +11,20 @@ from uuid import UUID
 
 import httpx
 import redis.asyncio as aioredis
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 from redis.exceptions import RedisError
 
 from agent.graph import run_query, stream_query
+from auth.dependencies import get_current_user, require_repo_access
+from auth.permissions import accessible_repo_names
+from auth.routes import router as auth_router
+from auth.session import SessionData
 from core.config import get_settings
 from core.exceptions import (
-    CodeAgentError, ConfigurationError, DatabaseError, GitHubAPIError, GitHubAuthError, LLMError,
+    AuthError, CodeAgentError, ConfigurationError, DatabaseError, GitHubAPIError, GitHubAuthError, LLMError,
     RepoNotFoundError, RepoNotIndexedError, VectorStoreError,
 )
 from core.logging import get_logger, setup_logging
@@ -53,12 +57,21 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
 
 app = FastAPI(title="Codebase Intelligence Agent", version="0.1.0", lifespan=lifespan)
+# Explicit origins only: with allow_credentials=True browsers send the session cookie cross-origin, and a
+# wildcard origin would let any website make authenticated requests on a signed-in user's behalf.
 app.add_middleware(
-    CORSMiddleware, allow_origins=settings.cors_origins, allow_methods=["GET", "POST"], allow_headers=["Content-Type"],
+    CORSMiddleware,
+    allow_origins=settings.cors_origins,
+    allow_credentials=True,
+    allow_methods=["GET", "POST"],
+    allow_headers=["Content-Type"],
 )
+# Unauthenticated by design: /webhook is authenticated by its HMAC signature, /auth/* is the sign-in flow.
 app.include_router(webhook_router)
+app.include_router(auth_router)
 
 _STATUS_FOR: list[tuple[type[CodeAgentError], int]] = [
+    (AuthError, 401),
     (RepoNotFoundError, 404),
     (RepoNotIndexedError, 409),
     (GitHubAuthError, 502),
@@ -112,8 +125,18 @@ class QueryResponse(BaseModel):
     latency_ms: int
 
 
+async def _accessible_repo(db: PostgresClient, repo_id: UUID, user: SessionData) -> dict[str, Any]:
+    repo = await db.get_repo(str(repo_id))
+    await require_repo_access(repo["full_name"], user)
+    return repo
+
+
 @app.post("/api/repos/index", status_code=202)
-async def trigger_indexing(body: IndexRequest, request: Request) -> dict[str, Any]:
+async def trigger_indexing(
+    body: IndexRequest, request: Request, user: SessionData = Depends(get_current_user),
+) -> dict[str, Any]:
+    # Only repos the user can read on GitHub may be indexed through their session.
+    await require_repo_access(body.repo_full_name, user)
     db: PostgresClient = request.app.state.db
     repo = await db.get_repo_by_full_name(body.repo_full_name)
     if repo is None:
@@ -135,14 +158,17 @@ async def trigger_indexing(body: IndexRequest, request: Request) -> dict[str, An
 
 
 @app.get("/api/repos")
-async def list_repos(request: Request) -> list[dict[str, Any]]:
-    return await request.app.state.db.list_repos()
+async def list_repos(request: Request, user: SessionData = Depends(get_current_user)) -> list[dict[str, Any]]:
+    # Filtered per user: listing every registered repo would leak the names of private repositories.
+    repos = await request.app.state.db.list_repos()
+    visible = await accessible_repo_names(user, [r["full_name"] for r in repos])
+    return [r for r in repos if r["full_name"] in visible]
 
 
 @app.get("/api/repos/{repo_id}/status")
-async def repo_status(repo_id: UUID, request: Request) -> dict[str, Any]:
+async def repo_status(repo_id: UUID, request: Request, user: SessionData = Depends(get_current_user)) -> dict[str, Any]:
     db: PostgresClient = request.app.state.db
-    repo = await db.get_repo(str(repo_id))
+    repo = await _accessible_repo(db, repo_id, user)
     graph: dict[str, int] | None = None
     try:
         async with GraphDB.open(repo["full_name"]) as g:
@@ -158,7 +184,8 @@ async def repo_status(repo_id: UUID, request: Request) -> dict[str, Any]:
 
 
 @app.post("/api/query", response_model=QueryResponse)
-async def query(body: QueryRequest, request: Request) -> QueryResponse:
+async def query(body: QueryRequest, request: Request, user: SessionData = Depends(get_current_user)) -> QueryResponse:
+    await require_repo_access(body.repo_full_name, user)
     db: PostgresClient = request.app.state.db
     repo = await _queryable_repo(db, body.repo_full_name)
     started = time.perf_counter()
@@ -182,8 +209,11 @@ def _sse(event: str, data: dict[str, Any]) -> str:
 
 
 @app.post("/api/query/stream")
-async def query_stream(body: QueryRequest, request: Request) -> StreamingResponse:
+async def query_stream(
+    body: QueryRequest, request: Request, user: SessionData = Depends(get_current_user),
+) -> StreamingResponse:
     """Server-Sent Events: `status` per agent stage, `token` per answer delta, then `done` (or `error`)."""
+    await require_repo_access(body.repo_full_name, user)
     db: PostgresClient = request.app.state.db
     # Validate before the stream opens so these failures are ordinary HTTP errors, not SSE events.
     repo = await _queryable_repo(db, body.repo_full_name)
@@ -217,10 +247,12 @@ def _read_checkout_file(root: Path, relative: str) -> str | None:
 
 
 @app.get("/api/repos/{repo_id}/file")
-async def repo_file(repo_id: UUID, path: str, request: Request) -> dict[str, Any]:
+async def repo_file(
+    repo_id: UUID, path: str, request: Request, user: SessionData = Depends(get_current_user),
+) -> dict[str, Any]:
     """A file from the indexed checkout, so citations open at exactly the code the answer was built from."""
     db: PostgresClient = request.app.state.db
-    repo = await db.get_repo(str(repo_id))
+    repo = await _accessible_repo(db, repo_id, user)
     content = await asyncio.to_thread(_read_checkout_file, checkout_dir(repo["owner"], repo["name"]), path)
     if content is None:
         raise HTTPException(status_code=404, detail=f"{path} not found in the indexed checkout")
