@@ -1,0 +1,11 @@
+# NVIDIA GPU passthrough for Ollama. Compose cannot make a device reservation conditional,
+# so it lives in an override: docker compose -f docker-compose.yml -f docker-compose.gpu.yml up
+services:
+  ollama:
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]

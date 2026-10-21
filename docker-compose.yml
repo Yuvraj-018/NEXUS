@@ -1,0 +1,94 @@
+name: codeagent
+
+x-backend-common: &backend-common
+  build: ./backend
+  env_file: .env
+  volumes:
+    - ./repos:/repos
+    - ./backend/keys:/app/keys:ro
+  networks: [codeagent_net]
+  depends_on:
+    postgres:
+      condition: service_healthy
+    redis:
+      condition: service_healthy
+    ollama:
+      condition: service_healthy
+    chromadb:
+      condition: service_started
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: codeagent
+      POSTGRES_USER: codeagent
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    ports: ["5432:5432"]
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./infra/postgres/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U codeagent -d codeagent"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    networks: [codeagent_net]
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "/usr/local/etc/redis/redis.conf"]
+    ports: ["6379:6379"]
+    volumes:
+      - ./infra/redis/redis.conf:/usr/local/etc/redis/redis.conf:ro
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    networks: [codeagent_net]
+
+  ollama:
+    image: ollama/ollama:latest
+    entrypoint: ["/bin/sh", "/pull_models.sh"]
+    environment:
+      EMBEDDING_MODEL: ${EMBEDDING_MODEL:-nomic-embed-text}
+      OLLAMA_LLM_MODEL: ${OLLAMA_LLM_MODEL:-qwen2.5:7b}
+      OLLAMA_PULL_LLM: ${OLLAMA_PULL_LLM:-true}
+    ports: ["11434:11434"]
+    volumes:
+      - ollama_models:/root/.ollama
+      - ./infra/ollama/pull_models.sh:/pull_models.sh:ro
+    healthcheck:
+      # Healthy only once the embedding model is pulled, so indexing never races the download.
+      test: ["CMD-SHELL", "ollama show ${EMBEDDING_MODEL:-nomic-embed-text} > /dev/null 2>&1"]
+      interval: 10s
+      timeout: 5s
+      retries: 60
+      start_period: 30s
+    networks: [codeagent_net]
+
+  chromadb:
+    image: chromadb/chroma:1.5.9
+    ports: ["8000:8000"]
+    volumes:
+      - chroma_data:/data
+    networks: [codeagent_net]
+
+  backend:
+    <<: *backend-common
+    command: ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8090"]
+    ports: ["8090:8090"]
+
+  celery_worker:
+    <<: *backend-common
+    command: ["celery", "-A", "tasks.celery_app", "worker", "--loglevel=info", "--concurrency=2"]
+
+networks:
+  codeagent_net:
+    driver: bridge
+
+volumes:
+  postgres_data:
+  ollama_models:
+  chroma_data:
