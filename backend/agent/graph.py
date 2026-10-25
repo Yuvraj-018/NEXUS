@@ -7,6 +7,7 @@ from typing import Any
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.state import CompiledStateGraph
 
+from agent.nodes.architecture import architecture_node
 from agent.nodes.graph_traversal import graph_traversal_node
 from agent.nodes.intent_router import intent_router
 from agent.nodes.reflection import reflection_node
@@ -16,6 +17,11 @@ from agent.state import AgentState
 from core.config import get_settings
 from core.exceptions import RepoNotIndexedError
 from storage.chromadb_client import VectorStore
+
+
+def _after_intent(state: AgentState) -> str:
+    # Diagram requests are answered from the code graph alone: no retrieval, reflection or LLM synthesis.
+    return "architecture" if state["intent"] == "architecture" else "retrieval"
 
 
 def _after_retrieval(state: AgentState) -> str:
@@ -34,9 +40,12 @@ def build_agent() -> CompiledStateGraph:
     graph.add_node("graph_traversal", graph_traversal_node)
     graph.add_node("reflection", reflection_node)
     graph.add_node("synthesizer", synthesizer_node)
+    graph.add_node("architecture", architecture_node)
 
     graph.add_edge(START, "intent_router")
-    graph.add_edge("intent_router", "retrieval")
+    graph.add_conditional_edges("intent_router", _after_intent, {
+        "architecture": "architecture", "retrieval": "retrieval",
+    })
     graph.add_conditional_edges("retrieval", _after_retrieval, {
         "graph_traversal": "graph_traversal", "reflection": "reflection",
     })
@@ -45,6 +54,7 @@ def build_agent() -> CompiledStateGraph:
         "retrieval": "retrieval", "synthesizer": "synthesizer",
     })
     graph.add_edge("synthesizer", END)
+    graph.add_edge("architecture", END)
     return graph.compile()
 
 
@@ -76,6 +86,8 @@ def _stage_event(node: str, update: dict[str, Any]) -> dict[str, Any]:
         return {"stage": "retrieval", "new_chunks": len(update.get("retrieved_chunks", []))}
     if node == "graph_traversal":
         return {"stage": "traversal", "added": len(update.get("traversed_chunks", []))}
+    if node == "architecture":
+        return {"stage": "architecture"}
     if node == "reflection":
         return {"stage": "reflection", "needs_more": bool(update.get("needs_more")),
                 "note": str(update.get("reflection", ""))[:300]}
@@ -101,7 +113,7 @@ async def stream_query(store: VectorStore, repo_full_name: str, query: str) -> A
             summary["intent"] = update.get("intent", summary["intent"])
             summary["iterations"] = update.get("iteration", summary["iterations"])
             summary["chunks_considered"] += len(update.get("retrieved_chunks", [])) + len(update.get("traversed_chunks", []))
-            if node == "synthesizer":
+            if node in ("synthesizer", "architecture"):
                 summary["final_answer"], summary["citations"] = update["final_answer"], update["citations"]
             yield {"event": "status", "data": _stage_event(node, update)}
     yield {"event": "done", "data": summary}

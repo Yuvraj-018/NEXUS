@@ -118,7 +118,14 @@ export function Chat({ repo, messages, streaming, onSend, onStop, onCite, cooldo
                 ) : (
                   <div key={m.id}>
                     <StageTrail stages={m.stages} streaming={m.status === "streaming"} result={m.result} />
-                    {m.text && <AnswerMarkdown text={m.text} onCite={onCite} />}
+                    {m.text && (
+                      <AnswerMarkdown
+                        text={m.text}
+                        onCite={onCite}
+                        streaming={m.status === "streaming"}
+                        diagramName={`${repo.full_name.replace("/", "-")}-architecture`}
+                      />
+                    )}
                     {m.status === "streaming" && m.text && (
                       <span className="inline-block h-4 w-[7px] translate-y-0.5 animate-pulse bg-orange" aria-hidden />
                     )}

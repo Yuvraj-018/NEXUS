@@ -36,7 +36,8 @@ export type StageEvent =
   | { stage: "retrieval"; new_chunks: number }
   | { stage: "traversal"; added: number }
   | { stage: "reflection"; needs_more: boolean; note: string }
-  | { stage: "synthesis" };
+  | { stage: "synthesis" }
+  | { stage: "architecture" };
 
 export interface QueryResult {
   final_answer: string;

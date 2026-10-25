@@ -4,6 +4,7 @@ import { memo, useEffect, useState } from "react";
 import ReactMarkdown, { defaultUrlTransform, type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { FileCodeIcon } from "@primer/octicons-react";
+import { MermaidDiagram } from "@/components/mermaid-diagram";
 import { highlight } from "@/lib/highlight";
 
 export interface CitationTarget {
@@ -47,13 +48,29 @@ function CodeBlock({ code, lang }: { code: string; lang?: string }) {
   );
 }
 
-function AnswerMarkdownBase({ text, onCite }: { text: string; onCite: (target: CitationTarget) => void }) {
+interface AnswerMarkdownProps {
+  text: string;
+  onCite: (target: CitationTarget) => void;
+  streaming?: boolean;
+  /** File name (without extension) for a downloaded diagram. */
+  diagramName?: string;
+}
+
+function AnswerMarkdownBase({ text, onCite, streaming = false, diagramName }: AnswerMarkdownProps) {
   const components: Components = {
     pre: ({ children }) => <>{children}</>,
     code: ({ className, children }) => {
       const lang = /language-(\w+)/.exec(className ?? "")?.[1];
       const content = String(children ?? "");
       if (!lang && !content.includes("\n")) return <code>{children}</code>;
+      if (lang === "mermaid") {
+        // Diagrams are always rendered, never shown as syntax; a half-streamed one waits for the end.
+        return streaming ? (
+          <p className="my-4 font-mono text-xs text-muted-foreground">Drawing diagram…</p>
+        ) : (
+          <MermaidDiagram code={content.replace(/\n$/, "")} filename={diagramName} />
+        );
+      }
       return <CodeBlock code={content.replace(/\n$/, "")} lang={lang} />;
     },
     a: ({ href, children }) => {

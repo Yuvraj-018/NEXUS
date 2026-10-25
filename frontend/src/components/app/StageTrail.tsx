@@ -9,6 +9,7 @@ const INTENT_LABEL: Record<string, string> = {
   direct_lookup: "direct lookup",
   multi_hop: "multi-hop flow",
   architectural: "architectural question",
+  architecture: "architecture diagram",
 };
 
 function withArticle(label: string): string {
@@ -18,6 +19,7 @@ function withArticle(label: string): string {
 function describe(stage: StageEvent): string {
   switch (stage.stage) {
     case "intent":
+      if (stage.intent === "architecture") return "Architecture request: reading the code graph";
       return stage.target_symbol
         ? `Looking up ${stage.target_symbol} (${INTENT_LABEL[stage.intent] ?? stage.intent})`
         : `Classified as ${withArticle(INTENT_LABEL[stage.intent] ?? stage.intent)}, ${stage.queries.length} searches planned`;
@@ -29,6 +31,8 @@ function describe(stage: StageEvent): string {
       return stage.needs_more ? `Missing pieces, searching again: ${stage.note}` : "Enough context to answer";
     case "synthesis":
       return "Answer complete";
+    case "architecture":
+      return "Grouped symbols into modules and drew their imports and calls (no LLM involved)";
   }
 }
 
@@ -44,12 +48,17 @@ export function StageTrail({ stages, streaming, result }: StageTrailProps) {
     return <TrailLine text="Reading the question…" active />;
   }
   if (!streaming && result) {
-    const summary = [
-      INTENT_LABEL[result.intent] ?? result.intent,
-      `${result.iterations + 1} retrieval round${result.iterations ? "s" : ""}`,
-      `${result.chunks_considered} chunks`,
-      `${(result.latency_ms / 1000).toFixed(1)}s`,
-    ].join(" · ");
+    const seconds = `${(result.latency_ms / 1000).toFixed(1)}s`;
+    const summary = (
+      result.intent === "architecture"
+        ? [INTENT_LABEL.architecture, "from the code graph", seconds]
+        : [
+            INTENT_LABEL[result.intent] ?? result.intent,
+            `${result.iterations + 1} retrieval round${result.iterations ? "s" : ""}`,
+            `${result.chunks_considered} chunks`,
+            seconds,
+          ]
+    ).join(" · ");
     return (
       <div className="mb-3">
         <button
