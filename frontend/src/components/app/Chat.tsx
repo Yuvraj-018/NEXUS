@@ -17,7 +17,7 @@ export type Message =
       text: string;
       stages: StageEvent[];
       citations: Citation[];
-      status: "streaming" | "done" | "error" | "stopped";
+      status: "streaming" | "done" | "error" | "stopped" | "rate_limited";
       error?: string;
       result?: QueryResult;
     };
@@ -35,13 +35,29 @@ interface ChatProps {
   onSend: (text: string) => void;
   onStop: () => void;
   onCite: (target: CitationTarget) => void;
+  /** Epoch ms when the per-user rate limit allows the next question; null when not limited. */
+  cooldownUntil: number | null;
 }
 
-export function Chat({ repo, messages, streaming, onSend, onStop, onCite }: ChatProps) {
+function useSecondsLeft(until: number | null): number {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!until) return;
+    setNow(Date.now());
+    const timer = setInterval(() => setNow(Date.now()), 250);
+    return () => clearInterval(timer);
+  }, [until]);
+  return until ? Math.max(0, Math.ceil((until - now) / 1000)) : 0;
+}
+
+export function Chat({ repo, messages, streaming, onSend, onStop, onCite, cooldownUntil }: ChatProps) {
   const [draft, setDraft] = useState("");
   const scroller = useRef<HTMLDivElement>(null);
   const input = useRef<HTMLTextAreaElement>(null);
   const ready = repo.index_status === "complete" || repo.indexed_at !== null;
+  const secondsLeft = useSecondsLeft(cooldownUntil);
+  // No auto-retry: the composer just unlocks when the bucket has a token again.
+  const canAsk = ready && secondsLeft === 0;
 
   useEffect(() => {
     const el = scroller.current;
@@ -57,7 +73,7 @@ export function Chat({ repo, messages, streaming, onSend, onStop, onCite }: Chat
 
   function send(text: string) {
     const question = text.trim();
-    if (!question || streaming || !ready) return;
+    if (!question || streaming || !canAsk) return;
     onSend(question);
     setDraft("");
   }
@@ -83,7 +99,8 @@ export function Chat({ repo, messages, streaming, onSend, onStop, onCite }: Chat
                       key={s}
                       type="button"
                       onClick={() => send(s)}
-                      className="rounded-lg border border-border px-4 py-3 text-left text-sm text-muted-foreground transition-colors hover:border-[#3a3a3a] hover:bg-surface hover:text-foreground"
+                      disabled={!canAsk}
+                      className="rounded-lg disabled:cursor-not-allowed disabled:opacity-50 border border-border px-4 py-3 text-left text-sm text-muted-foreground transition-colors hover:border-[#3a3a3a] hover:bg-surface hover:text-foreground"
                     >
                       {s}
                     </button>
@@ -101,12 +118,24 @@ export function Chat({ repo, messages, streaming, onSend, onStop, onCite }: Chat
                 ) : (
                   <div key={m.id}>
                     <StageTrail stages={m.stages} streaming={m.status === "streaming"} result={m.result} />
-                    {m.text && <AnswerMarkdown text={m.text} onCite={onCite} />}
+                    {m.text && (
+                      <AnswerMarkdown
+                        text={m.text}
+                        onCite={onCite}
+                        streaming={m.status === "streaming"}
+                        diagramName={`${repo.full_name.replace("/", "-")}-architecture`}
+                      />
+                    )}
                     {m.status === "streaming" && m.text && (
                       <span className="inline-block h-4 w-[7px] translate-y-0.5 animate-pulse bg-orange" aria-hidden />
                     )}
                     {m.status === "error" && <p className="mt-2 text-sm text-destructive">{m.error}</p>}
                     {m.status === "stopped" && <p className="mt-2 font-mono text-xs text-faint">Stopped.</p>}
+                    {m.status === "rate_limited" && (
+                      <p role="status" className="rounded-lg border border-attention/40 bg-attention/10 px-4 py-3 text-sm text-attention">
+                        {m.error}
+                      </p>
+                    )}
                   </div>
                 ),
               )}
@@ -127,7 +156,7 @@ export function Chat({ repo, messages, streaming, onSend, onStop, onCite }: Chat
             ref={input}
             rows={1}
             value={draft}
-            disabled={!ready}
+            disabled={!canAsk}
             onChange={(e) => setDraft(e.target.value)}
             onKeyDown={(e) => {
               if (e.key === "Enter" && !e.shiftKey) {
@@ -135,7 +164,13 @@ export function Chat({ repo, messages, streaming, onSend, onStop, onCite }: Chat
                 send(draft);
               }
             }}
-            placeholder={ready ? `Ask about ${repo.full_name}…` : "Waiting for the first index…"}
+            placeholder={
+              !ready
+                ? "Waiting for the first index…"
+                : secondsLeft > 0
+                  ? `Rate limit reached. You can ask again in ${secondsLeft}s`
+                  : `Ask about ${repo.full_name}…`
+            }
             className="max-h-[200px] min-h-[36px] flex-1 resize-none bg-transparent py-1.5 text-[0.95rem] text-foreground outline-none placeholder:text-faint disabled:cursor-not-allowed"
             aria-label="Question"
           />
@@ -144,13 +179,18 @@ export function Chat({ repo, messages, streaming, onSend, onStop, onCite }: Chat
               <SquareFillIcon size={12} />
             </Button>
           ) : (
-            <Button type="submit" size="icon" disabled={!draft.trim() || !ready} aria-label="Send question">
+            <Button type="submit" size="icon" disabled={!draft.trim() || !canAsk} aria-label="Send question">
               <PaperAirplaneIcon size={14} />
             </Button>
           )}
         </form>
-        <p className={cn("mx-auto mt-2 max-w-3xl text-center text-xs text-faint")}>
-          Enter to send · Shift+Enter for a new line
+        <p
+          className={cn("mx-auto mt-2 max-w-3xl text-center text-xs", secondsLeft > 0 ? "text-attention" : "text-faint")}
+          aria-live="polite"
+        >
+          {secondsLeft > 0
+            ? `Rate limit reached · next question in ${secondsLeft}s`
+            : "Enter to send · Shift+Enter for a new line"}
         </p>
       </div>
     </div>

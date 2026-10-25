@@ -162,6 +162,23 @@ class GraphDB:
         ) as cur:
             return [dict(r) for r in await cur.fetchall()]
 
+    async def symbols_per_file(self) -> dict[str, int]:
+        async with self._conn.execute("SELECT file_path, COUNT(*) AS n FROM symbols GROUP BY file_path") as cur:
+            return {r["file_path"]: int(r["n"]) for r in await cur.fetchall()}
+
+    async def resolved_calls_per_file_pair(self) -> list[tuple[str, str, int]]:
+        """(caller_file, callee_file, number of resolved call edges) across the whole repo."""
+        async with self._conn.execute(
+            """
+            SELECT caller.file_path AS caller_file, callee.file_path AS callee_file, COUNT(*) AS n
+            FROM call_edges e
+            JOIN symbols caller ON caller.id = e.caller_id
+            JOIN symbols callee ON callee.id = e.callee_id
+            GROUP BY caller.file_path, callee.file_path
+            """
+        ) as cur:
+            return [(r["caller_file"], r["callee_file"], int(r["n"])) for r in await cur.fetchall()]
+
     async def counts(self) -> dict[str, int]:
         result = {}
         for table in ("symbols", "call_edges", "import_edges"):

@@ -15,3 +15,9 @@
    - Copy the **App ID** into `.env` as `GITHUB_APP_ID`.
    - Under *Private keys*, click *Generate a private key* and save the `.pem` file as `backend/keys/github-app.pem`. Compose mounts it read-only at `/app/keys/github-app.pem`.
 6. **Install the app** (*Install App* tab) on the repositories you want indexed. The `installation.created` webhook registers each repository and queues its first indexing job.
+7. **Enable web sign-in.** The web UI signs users in with the same App:
+   - **Callback URL:** under *General → Identifying and authorizing users*, set it to `http://localhost:8090/auth/callback` (it must match `OAUTH_REDIRECT_URI` exactly).
+   - **Credentials:** copy the App's **Client ID** and generate a **client secret**, then put them in `.env` as `GITHUB_CLIENT_ID` and `GITHUB_CLIENT_SECRET`.
+   - **Session key:** set `JWT_SECRET_KEY` to a random value (`python -c "import secrets; print(secrets.token_hex(32))"`). It encrypts the GitHub tokens held in sessions.
+
+   Users can then sign in at `http://localhost:3000/login`. Each user sees only the repositories their own GitHub account can read.

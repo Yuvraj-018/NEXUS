@@ -15,7 +15,7 @@ from storage.chromadb_client import VectorStore
 logger = get_logger("agent.retrieval")
 
 
-_TEST_PATH = re.compile(
+TEST_PATH = re.compile(
     r"(^|/)(tests?|__tests__|spec|testing)/|(^|/)test_[^/]*$|_test\.\w+$|\.(test|spec)\.\w+$|(^|/)conftest\.py$"
 )
 # Tests mirror the code they exercise, so they embed close to almost any query and crowd out the
@@ -30,7 +30,7 @@ async def semantic_search(store: VectorStore, repo: str, queries: list[str], top
     best: dict[str, dict[str, Any]] = {}
     for rows in results:
         for row in rows:
-            if penalise_tests and _TEST_PATH.search(row["file_path"]):
+            if penalise_tests and TEST_PATH.search(row["file_path"]):
                 row["distance"] += _TEST_PENALTY
             current = best.get(row["chunk_id"])
             if current is None or row["distance"] < current["distance"]:

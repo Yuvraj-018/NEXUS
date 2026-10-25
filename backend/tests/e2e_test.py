@@ -1,6 +1,7 @@
 """End-to-end check against a running stack.
 
 Run inside the backend container:  docker compose exec backend python -m tests.e2e_test
+Authenticates with a server-side session built from E2E_GITHUB_TOKEN, or an App installation token.
 """
 from __future__ import annotations
 
@@ -12,6 +13,9 @@ from dataclasses import dataclass
 
 import httpx
 
+from auth.session import SessionData, create_session, delete_session
+from core.config import get_settings
+from github_app.auth import _app_headers, get_installation_token
 from pr_generator.description_writer import generate_description
 from pr_generator.diff_analyzer import FileChange, PRDiffAnalysis, diff_symbols
 
@@ -48,6 +52,16 @@ NEW_SRC = '''def fetch(url, retries=3, timeout=10):
 def backoff(attempt):
     time.sleep(2 ** attempt)
 '''
+
+
+async def e2e_session() -> str:
+    """A real Redis session for a test identity; the API authorizes it against GitHub like any user."""
+    token = os.environ.get("E2E_GITHUB_TOKEN")
+    if not token:
+        async with httpx.AsyncClient(timeout=20) as client:
+            installations = (await client.get(f"{get_settings().github_api_url}/app/installations", headers=_app_headers())).json()
+        token = await get_installation_token(installations[0]["id"])
+    return await create_session(SessionData(-1, "e2e-test", "", token, "1970-01-01T00:00:00+00:00"))
 
 
 @dataclass
@@ -109,7 +123,8 @@ async def pr_description() -> Result:
 
 async def main() -> int:
     results: list[Result] = []
-    async with httpx.AsyncClient(base_url=BASE_URL, timeout=120.0) as client:
+    session_id = await e2e_session()
+    async with httpx.AsyncClient(base_url=BASE_URL, timeout=120.0, cookies={"session_id": session_id}) as client:
         health = await client.get("/api/health")
         results.append(Result("health", health.status_code == 200, health.text[:300]))
         index = await wait_for_index(client)
@@ -120,6 +135,7 @@ async def main() -> int:
                     await asyncio.sleep(QUERY_PAUSE_S)
                 results.append(await run_query(client, q))
     results.append(await pr_description())
+    await delete_session(session_id)
 
     for r in results:
         print(f"[{'PASS' if r.passed else 'FAIL'}] {r.name}: {r.detail}")

@@ -17,6 +17,10 @@ class GitHubAuthError(CodeAgentError):
     pass
 
 
+class AuthError(CodeAgentError):
+    """A user sign-in failed: OAuth exchange, identity lookup or session handling."""
+
+
 class GitHubAPIError(CodeAgentError):
     pass
 

@@ -13,6 +13,10 @@ from core.logging import get_logger
 logger = get_logger("agent.synthesizer")
 
 CITATION = re.compile(r"\[`?([^\[\]\s`]+?):(\d+)\s*[-–—]\s*(\d+)`?\]")
+# Models sometimes ignore the bracket format and quote a location as a code span instead
+# (`src/app/x.py:10-20`). Only spans shaped like a file path with a line range are converted, and every
+# converted citation is still validated against the retrieved chunks.
+BACKTICK_CITATION = re.compile(r"(?<!\[)`([^`\s\[\]]+\.\w+):(\d+)\s*[-–—]\s*(\d+)`(?!\])")
 _SNIPPET_LINES = 15
 
 SYSTEM_PROMPT = """You are a senior engineer explaining a codebase using ONLY the code excerpts provided.
@@ -79,6 +83,7 @@ async def synthesizer_node(state: AgentState) -> dict[str, Any]:
         parts.append(delta)
         writer({"token": delta})
     answer = "".join(parts)
+    answer = BACKTICK_CITATION.sub(lambda m: f"[{m.group(1)}:{m.group(2)}-{m.group(3)}]", answer)
     answer = CITATION.sub(lambda m: f"[{m.group(1)}:{m.group(2)}-{m.group(3)}]", answer)
     citations = extract_citations(answer, chunks)
     logger.info("answer synthesised", extra={"chunks": len(chunks), "citations": len(citations)})

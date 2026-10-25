@@ -60,10 +60,15 @@ async def _groq(client: httpx.AsyncClient, model: str, messages: list[Message], 
             last = f"HTTP {response.status_code}: {response.text[:200]}"
             retry_after = response.headers.get("retry-after", "")
             if retry_after.replace(".", "", 1).isdigit() and attempt < attempts - 1:
-                await asyncio.sleep(min(float(retry_after), _MAX_BACKOFF_SECONDS))
+                delay = min(float(retry_after), _MAX_BACKOFF_SECONDS)
+                logger.warning("groq retrying after backoff",
+                               extra={"model": model, "attempt": attempt + 1, "delay_s": delay, "status": response.status_code})
+                await asyncio.sleep(delay)
                 continue
         if attempt < attempts - 1:
-            await asyncio.sleep(min(2 ** attempt, _MAX_BACKOFF_SECONDS))
+            delay = min(2 ** attempt, _MAX_BACKOFF_SECONDS)
+            logger.warning("groq retrying after backoff", extra={"model": model, "attempt": attempt + 1, "delay_s": delay, "error": last})
+            await asyncio.sleep(delay)
     raise LLMRateLimitError(f"Groq {model} unavailable after {attempts} attempts: {last}")
 
 
