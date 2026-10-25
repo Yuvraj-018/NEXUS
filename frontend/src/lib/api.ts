@@ -53,12 +53,27 @@ export type StreamEvent =
   | { event: "done"; data: QueryResult }
   | { event: "error"; data: { detail: string; error: string } };
 
+/** The per-user question budget is spent; the user may ask again after `retryAfter` seconds. */
+export class RateLimitError extends Error {
+  constructor(public readonly retryAfter: number) {
+    super(`Rate limit reached. You can ask another question in ${retryAfter} seconds.`);
+    this.name = "RateLimitError";
+  }
+}
+
+async function errorFrom(response: Response): Promise<Error> {
+  const body = await response.json().catch(() => ({}));
+  if (response.status === 429) {
+    const seconds = Number(body.detail?.retry_after_seconds ?? response.headers.get("Retry-After") ?? 20);
+    return new RateLimitError(Number.isFinite(seconds) && seconds > 0 ? Math.ceil(seconds) : 20);
+  }
+  const detail = typeof body.detail === "string" ? body.detail : body.detail?.message;
+  return new Error(detail ?? `Request failed with ${response.status}`);
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await authFetch(`${API_URL}${path}`, init);
-  if (!response.ok) {
-    const body = await response.json().catch(() => ({}));
-    throw new Error(body.detail ?? `Request failed with ${response.status}`);
-  }
+  if (!response.ok) throw await errorFrom(response);
   return response.json() as Promise<T>;
 }
 
@@ -84,10 +99,7 @@ export async function* streamQuery(
     body: JSON.stringify({ repo_full_name, query }),
     signal,
   });
-  if (!response.ok || !response.body) {
-    const body = await response.json().catch(() => ({}));
-    throw new Error(body.detail ?? `Query failed with ${response.status}`);
-  }
+  if (!response.ok || !response.body) throw await errorFrom(response);
   const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
   let buffer = "";
   while (true) {

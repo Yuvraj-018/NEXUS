@@ -21,7 +21,7 @@ from agent.graph import run_query, stream_query
 from auth.dependencies import get_current_user, require_repo_access
 from auth.permissions import accessible_repo_names
 from auth.routes import router as auth_router
-from auth.session import SessionData
+from auth.session import SessionData, get_redis
 from core.config import get_settings
 from core.exceptions import (
     AuthError, CodeAgentError, ConfigurationError, DatabaseError, GitHubAPIError, GitHubAuthError, LLMError,
@@ -33,6 +33,8 @@ from github_app.client import GitHubClient
 from github_app.webhooks import router as webhook_router
 from indexing.ast_parser import spec_for_path
 from indexing.cloner import checkout_dir
+from ratelimit.middleware import rate_limit_query
+from ratelimit.token_bucket import TokenBucket
 from storage.chromadb_client import VectorStore
 from storage.graph_db import GraphDB
 from storage.postgres_client import PostgresClient
@@ -49,6 +51,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     await db.connect()
     app.state.db = db
     app.state.vector_store = None
+    app.state.token_bucket = TokenBucket(
+        get_redis(), max_tokens=settings.rate_limit_capacity, refill_rate=settings.rate_limit_refill_per_second,
+    )
     failed = await db.fail_stale_jobs(settings.stale_job_minutes)
     if failed:
         logger.warning("stale indexing jobs marked failed on startup", extra={"job_ids": failed})
@@ -65,6 +70,7 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["GET", "POST"],
     allow_headers=["Content-Type"],
+    expose_headers=["Retry-After"],
 )
 # Unauthenticated by design: /webhook is authenticated by its HMAC signature, /auth/* is the sign-in flow.
 app.include_router(webhook_router)
@@ -184,7 +190,12 @@ async def repo_status(repo_id: UUID, request: Request, user: SessionData = Depen
 
 
 @app.post("/api/query", response_model=QueryResponse)
-async def query(body: QueryRequest, request: Request, user: SessionData = Depends(get_current_user)) -> QueryResponse:
+async def query(
+    body: QueryRequest,
+    request: Request,
+    user: SessionData = Depends(get_current_user),
+    _: None = Depends(rate_limit_query),
+) -> QueryResponse:
     await require_repo_access(body.repo_full_name, user)
     db: PostgresClient = request.app.state.db
     repo = await _queryable_repo(db, body.repo_full_name)
@@ -210,7 +221,11 @@ def _sse(event: str, data: dict[str, Any]) -> str:
 
 @app.post("/api/query/stream")
 async def query_stream(
-    body: QueryRequest, request: Request, user: SessionData = Depends(get_current_user),
+    body: QueryRequest,
+    request: Request,
+    user: SessionData = Depends(get_current_user),
+    # Same bucket as /api/query: this is the endpoint the chat UI uses, and both spend the same LLM quota.
+    _: None = Depends(rate_limit_query),
 ) -> StreamingResponse:
     """Server-Sent Events: `status` per agent stage, `token` per answer delta, then `done` (or `error`)."""
     await require_repo_access(body.repo_full_name, user)

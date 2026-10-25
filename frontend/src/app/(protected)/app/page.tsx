@@ -9,7 +9,7 @@ import { CodeViewer } from "@/components/app/CodeViewer";
 import { Sidebar } from "@/components/app/Sidebar";
 import { STATUS_LABEL, StatusDot } from "@/components/app/StatusDot";
 import { UserMenu } from "@/components/user-menu";
-import { listRepos, streamQuery, type Repo } from "@/lib/api";
+import { listRepos, RateLimitError, streamQuery, type Repo } from "@/lib/api";
 
 type AssistantMessage = Extract<Message, { role: "assistant" }>;
 
@@ -23,6 +23,7 @@ export default function Workspace() {
   const [streaming, setStreaming] = useState(false);
   const [viewer, setViewer] = useState<{ repoId: string; target: CitationTarget } | null>(null);
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [cooldownUntil, setCooldownUntil] = useState<number | null>(null);
   const abort = useRef<AbortController | null>(null);
 
   const refresh = useCallback(async () => {
@@ -100,6 +101,11 @@ export default function Workspace() {
         }
       }
     } catch (err) {
+      if (err instanceof RateLimitError) {
+        setCooldownUntil(Date.now() + err.retryAfter * 1000);
+        updateAssistant(repoId, answerId, (m) => ({ ...m, status: "rate_limited", error: err.message }));
+        return;
+      }
       const stopped = controller.signal.aborted;
       updateAssistant(repoId, answerId, (m) => ({
         ...m,
@@ -165,6 +171,7 @@ export default function Workspace() {
             onSend={ask}
             onStop={() => abort.current?.abort()}
             onCite={(target) => setViewer({ repoId: repo.id, target })}
+            cooldownUntil={cooldownUntil}
           />
         ) : (
           <div className="flex flex-1 items-center justify-center p-6 text-center text-muted-foreground">

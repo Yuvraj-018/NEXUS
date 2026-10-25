@@ -95,6 +95,10 @@ class Settings(BaseSettings):
     session_cookie_secure: bool = False
     permission_cache_seconds: int = 900
 
+    # Per-user query rate limit (token bucket): burst of 8, then one question per 20 s.
+    rate_limit_capacity: int = 8
+    rate_limit_refill_per_second: float = 0.05
+
     @property
     def asyncpg_dsn(self) -> str:
         # asyncpg speaks plain postgresql:// — strip the SQLAlchemy dialect suffix if present.
