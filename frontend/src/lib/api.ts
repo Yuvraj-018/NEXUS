@@ -39,6 +39,34 @@ export type StageEvent =
   | { stage: "synthesis" }
   | { stage: "architecture" };
 
+export type ModuleType = "entry" | "core" | "storage" | "utility";
+
+export interface ArchitectureNode {
+  id: string;
+  label: string;
+  symbol_count: number;
+  files: string[];
+  module_type: ModuleType;
+}
+
+export interface ArchitectureEdge {
+  source: string;
+  target: string;
+  type: "import" | "call";
+  count: number;
+}
+
+export interface Visualization {
+  type: "architecture_graph";
+  data: {
+    nodes: ArchitectureNode[];
+    edges: ArchitectureEdge[];
+    repo_full_name: string;
+    total_symbols: number;
+    total_modules: number;
+  };
+}
+
 export interface QueryResult {
   final_answer: string;
   citations: Citation[];
@@ -46,6 +74,8 @@ export interface QueryResult {
   iterations: number;
   chunks_considered: number;
   latency_ms: number;
+  /** Present only for architecture answers. */
+  visualization?: Visualization | null;
 }
 
 export type StreamEvent =

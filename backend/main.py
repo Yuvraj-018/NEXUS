@@ -129,6 +129,7 @@ class QueryResponse(BaseModel):
     iterations: int
     chunks_considered: int
     latency_ms: int
+    visualization: dict[str, Any] | None = None  # set only for the architecture intent
 
 
 async def _accessible_repo(db: PostgresClient, repo_id: UUID, user: SessionData) -> dict[str, Any]:

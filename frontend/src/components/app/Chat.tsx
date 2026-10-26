@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { PaperAirplaneIcon, SquareFillIcon } from "@primer/octicons-react";
+import { ArchitectureGraph } from "@/components/architecture-graph";
 import { Button } from "@/components/ui/button";
 import type { Citation, QueryResult, Repo, StageEvent } from "@/lib/api";
 import { cn } from "@/lib/utils";
@@ -118,13 +119,9 @@ export function Chat({ repo, messages, streaming, onSend, onStop, onCite, cooldo
                 ) : (
                   <div key={m.id}>
                     <StageTrail stages={m.stages} streaming={m.status === "streaming"} result={m.result} />
-                    {m.text && (
-                      <AnswerMarkdown
-                        text={m.text}
-                        onCite={onCite}
-                        streaming={m.status === "streaming"}
-                        diagramName={`${repo.full_name.replace("/", "-")}-architecture`}
-                      />
+                    {m.text && <AnswerMarkdown text={m.text} onCite={onCite} />}
+                    {m.result?.visualization?.type === "architecture_graph" && (
+                      <ArchitectureGraph {...m.result.visualization.data} />
                     )}
                     {m.status === "streaming" && m.text && (
                       <span className="inline-block h-4 w-[7px] translate-y-0.5 animate-pulse bg-orange" aria-hidden />
