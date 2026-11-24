@@ -1,40 +1,28 @@
 """/architecture tests against the live code graphs.
 
 Run inside the backend container:  docker compose exec backend python -m tests.architecture_test
-Pass --dump to also print each generated diagram as JSON (used to check mermaid.parse in a browser).
 """
 from __future__ import annotations
 
 import asyncio
-import json
-import re
 import sys
 from pathlib import Path
 
-import agent.nodes.intent_router as intent_router_module
-import agent.nodes.reflection as reflection_module
-import agent.nodes.retrieval as retrieval_module
-import agent.nodes.synthesizer as synthesizer_module
+import agent.nodes.architecture as architecture_module
 from agent.graph import initial_state, run_query
-from agent.nodes.architecture import MAX_NODES, find_root
+from agent.nodes.architecture import MAX_EDGES, MAX_NODES, build_architecture, classify, find_root, to_graph
 from agent.nodes.intent_router import intent_router
 from agent.nodes.retrieval import TEST_PATH
+from core.exceptions import LLMError
 from indexing.cloner import checkout_dir
 from storage.chromadb_client import VectorStore
 from storage.graph_db import GraphDB
 
-NODE_LINE = re.compile(r'^\s+(\w+)\["([^"<]+)<br/>\((\d+) symbols?\)"\]$', re.MULTILINE)
 results: list[tuple[str, bool, str]] = []
-dumps: dict[str, str] = {}
 
 
 def check(name: str, ok: bool, detail: str = "") -> None:
     results.append((name, bool(ok), detail))
-
-
-def diagram_of(answer: str) -> str | None:
-    match = re.search(r"```mermaid\n(.*?)\n```", answer, re.DOTALL)
-    return match.group(1) if match else None
 
 
 def on_disk(checkout: Path, root: str, label: str) -> bool:
@@ -46,79 +34,102 @@ def on_disk(checkout: Path, root: str, label: str) -> bool:
     return bool(root) and label == root.rstrip("/").rsplit("/", 1)[-1]
 
 
-class LLMCalled(AssertionError):
-    pass
-
-
-def _forbidden(*_: object, **__: object) -> None:
-    raise LLMCalled("an LLM or embedding call was made")
-
-
-async def architecture_for(store: VectorStore, repo: str) -> tuple[str, list[tuple[str, str, int]], str]:
-    result = await run_query(store, repo, "/architecture")
-    diagram = diagram_of(result["final_answer"]) or ""
-    dumps[repo] = diagram
+async def root_of(repo: str) -> str:
     async with GraphDB.open(repo) as graph:
-        root = find_root({p: n for p, n in (await graph.symbols_per_file()).items() if not TEST_PATH.search(p)})
-    return result["final_answer"], NODE_LINE.findall(diagram), root
+        return find_root({p: n for p, n in (await graph.symbols_per_file()).items() if not TEST_PATH.search(p)})
+
+
+def graph_checks(prefix: str, graph: dict, checkout: Path, root: str) -> None:
+    nodes, edges = graph["nodes"], graph["edges"]
+    ids = {n["id"] for n in nodes}
+    missing = [n["label"] for n in nodes if not on_disk(checkout, root, n["label"])]
+    check(f"{prefix}: every node is a real directory or file", not missing, f"unmatched: {missing}" if missing else "")
+    dangling = [e for e in edges if e["source"] not in ids or e["target"] not in ids]
+    check(f"{prefix}: every edge source/target is a node", not dangling, f"{len(edges)} edges")
+    check(f"{prefix}: at most {MAX_EDGES} edges, typed import/call",
+          len(edges) <= MAX_EDGES and all(e["type"] in ("import", "call") for e in edges))
+    check(f"{prefix}: every node has files and a module type",
+          all(n["files"] and n["module_type"] in ("entry", "core", "storage", "utility") for n in nodes))
 
 
 async def main() -> int:
     store = await VectorStore.connect()
 
-    # Every LLM and embedding entry point the agent uses raises from here on, until the classification test.
-    saved = (intent_router_module.chat_json, reflection_module.chat_json, synthesizer_module.chat_stream,
-             retrieval_module.embed_queries)
-    intent_router_module.chat_json = reflection_module.chat_json = _forbidden  # type: ignore[assignment]
-    synthesizer_module.chat_stream = retrieval_module.embed_queries = _forbidden  # type: ignore[assignment]
+    # 1. psf/requests through the whole agent.
+    result = await run_query(store, "psf/requests", "/architecture")
+    viz = result.get("visualization") or {}
+    graph = viz.get("data") or {}
+    nodes = graph.get("nodes", [])
+    check("requests: visualization.type == architecture_graph", viz.get("type") == "architecture_graph")
+    check(f"requests: 5–{MAX_NODES} nodes", 5 <= len(nodes) <= MAX_NODES, f"{len(nodes)} nodes")
+    graph_checks("requests", graph, checkout_dir("psf", "requests"), await root_of("psf/requests"))
+    answer = result["final_answer"]
+    check("requests: answer is prose under 100 words, no diagram syntax, no citations",
+          len(answer.split()) <= 100 and "```" not in answer and "flowchart" not in answer and result["citations"] == [],
+          f"{len(answer.split())} words")
+
+    # 2. The graph does not depend on the model: with the summary call failing, it still arrives.
+    async def failing_chat(*_: object, **__: object) -> str:
+        raise LLMError("model unavailable (test)")
+
+    real_chat = architecture_module.chat
+    architecture_module.chat = failing_chat  # type: ignore[assignment]
     try:
-        answer, nodes, root = await architecture_for(store, "psf/requests")
-        check("psf/requests: /architecture completes with every LLM and embedding call disabled", True)
-    except LLMCalled as exc:
-        answer, nodes, root = "", [], ""
-        check("psf/requests: /architecture completes with every LLM and embedding call disabled", False, str(exc))
+        degraded = await run_query(store, "psf/requests", "/arch")
+    finally:
+        architecture_module.chat = real_chat
+    check("requests: model down → same graph, template summary",
+          degraded.get("visualization", {}).get("data", {}).get("nodes") == nodes and "modules" in degraded["final_answer"],
+          degraded["final_answer"][:90])
 
-    check("psf/requests: answer contains a mermaid code block", diagram_of(answer) is not None)
-    check("psf/requests: node count between 5 and 30", 5 <= len(nodes) <= MAX_NODES, f"{len(nodes)} nodes, root '{root}'")
-    checkout = checkout_dir("psf", "requests")
-    missing = [label for _, label, _ in nodes if not on_disk(checkout, root, label)]
-    check("psf/requests: every node is a real directory or file in the repo", not missing, f"unmatched: {missing}" if missing else "")
-    check("psf/requests: no test modules in the diagram", not any("test" in label for _, label, _ in nodes))
-    check("psf/requests: citations are empty for architecture answers",
-          (await run_query(store, "psf/requests", "/arch"))["citations"] == [])
+    # 3. Small repos: nothing dropped.
+    async with GraphDB.open("pallets/itsdangerous") as g:
+        arch = build_architecture("pallets/itsdangerous", await g.symbols_per_file(), await g.all_import_edges(),
+                                  await g.resolved_calls_per_file_pair())
+    check("itsdangerous: all modules appear (9 < 15)", len(arch.selected) == len(arch.modules), f"{len(arch.selected)}/{len(arch.modules)}")
+    synthetic = build_architecture(
+        "test/tiny",
+        {"tiny/main.py": 3, "tiny/db.py": 6, "tiny/core.py": 9, "tiny/auth.py": 12, "tiny/views.py": 4, "tests/test_auth.py": 20},
+        [{"importer_file": "tiny/main.py", "imported_module": ".auth", "imported_symbols": "login"},
+         {"importer_file": "tiny/auth.py", "imported_module": "tiny.db", "imported_symbols": ""}],
+        [],
+    )
+    tiny = to_graph(synthetic)
+    check("tiny repo (<8 modules): all 5 appear, tests excluded, types assigned",
+          sorted(n["label"] for n in tiny["nodes"]) == ["auth", "core", "db", "main", "views"]
+          and {n["label"]: n["module_type"] for n in tiny["nodes"]} == {"auth": "core", "core": "utility", "db": "storage", "main": "entry", "views": "core"}
+          and len(tiny["edges"]) == 2,
+          str([(n["label"], n["module_type"]) for n in tiny["nodes"]]))
 
-    answer, nodes, root = await architecture_for(store, "pallets/itsdangerous")
-    header = re.search(r"\((\d+) symbols across (\d+) modules\)", answer)
-    module_count = int(header.group(2)) if header else -1
-    shown = answer.split("Modules shown: ", 1)[-1].split("\n", 1)[0].split(", ")
-    check("itsdangerous: fewer than 10 modules, all shown with no padding",
-          0 < module_count < 10 and len(nodes) == module_count == len(shown) and all(int(n) > 0 for *_, n in nodes),
-          f"{module_count} modules, {len(nodes)} nodes: {[label for _, label, _ in nodes]}")
+    # 4. NEXUS (monorepo) stays within the cap.
+    nexus = (await run_query(store, "Yuvraj-018/NEXUS", "/architecture"))["visualization"]["data"]
+    graph_checks("NEXUS", nexus, checkout_dir("Yuvraj-018", "NEXUS"), await root_of("Yuvraj-018/NEXUS"))
+    check(f"NEXUS: ≤ {MAX_NODES} nodes, entry module kept",
+          len(nexus["nodes"]) <= MAX_NODES and any(n["module_type"] == "entry" for n in nexus["nodes"]),
+          str([n["label"] for n in nexus["nodes"]]))
 
-    _, nodes, root = await architecture_for(store, "Yuvraj-018/NEXUS")
-    nexus_missing = [label for _, label, _ in nodes if not on_disk(checkout_dir("Yuvraj-018", "NEXUS"), root, label)]
-    check("NEXUS (monorepo): splits backend/ into its packages, every node real",
-          len(nodes) >= 6 and not nexus_missing, f"root '{root}', modules {[label for _, label, _ in nodes]}")
+    # 5. Classification by name token.
+    cases = {"main": "entry", "backend/main": "entry", "app": "entry", "storage": "storage", "models": "storage",
+             "graph_db": "storage", "core": "utility", "_internal_utils": "utility", "config": "utility",
+             "feedback": "core", "reporter": "core", "sessions": "core"}
+    wrong = {name: classify(name, 10) for name, want in cases.items() if classify(name, 10) != want}
+    check("classification: entry/storage/utility/core by name token", not wrong, f"wrong: {wrong}" if wrong else "")
 
-    (intent_router_module.chat_json, reflection_module.chat_json, synthesizer_module.chat_stream,
-     retrieval_module.embed_queries) = saved
+    # 6. Ordinary questions are untouched.
+    normal = await run_query(store, "psf/requests", "What does the Session class do?")
+    check("normal query → no visualization, has citations",
+          normal.get("visualization") is None and len(normal["citations"]) > 0, f"{len(normal['citations'])} citations")
 
-    expectations = [
-        ("/architecture", lambda i: i == "architecture"),
-        ("show me the architecture", lambda i: i == "architecture"),
-        ("draw the architecture diagram", lambda i: i == "architecture"),
-        ("how is auth structured?", lambda i: i != "architecture"),
-    ]
-    for query, ok in expectations:
+    # 7. Intent routing.
+    for query, want_architecture in [("/architecture", True), ("show me the architecture", True),
+                                     ("draw the architecture diagram", True), ("how is auth structured?", False)]:
         intent = (await intent_router(initial_state("psf/requests", query)))["intent"]
-        check(f"intent: {query!r} → {intent}", ok(intent))
+        check(f"intent: {query!r} → {intent}", (intent == "architecture") == want_architecture)
 
     for name, ok, detail in results:
         print(f"[{'PASS' if ok else 'FAIL'}] {name}{' — ' + detail if detail else ''}")
     passed = sum(ok for _, ok, _ in results)
     print(f"\n{passed}/{len(results)} checks passed")
-    if "--dump" in sys.argv:
-        print("DUMP " + json.dumps(dumps))
     return 0 if passed == len(results) else 1
 
 

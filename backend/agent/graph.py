@@ -74,6 +74,7 @@ def initial_state(repo_full_name: str, query: str) -> AgentState:
         max_iterations=get_settings().agent_max_iterations,
         final_answer="",
         citations=[],
+        visualization=None,
     )
 
 
@@ -99,7 +100,7 @@ async def stream_query(store: VectorStore, repo_full_name: str, query: str) -> A
     if not await store.collection_exists(repo_full_name):
         raise RepoNotIndexedError(f"{repo_full_name} is not indexed yet")
     summary: dict[str, Any] = {"intent": "", "iterations": 0, "chunks_considered": 0,
-                               "final_answer": "", "citations": []}
+                               "final_answer": "", "citations": [], "visualization": None}
     async for mode, chunk in build_agent().astream(
         initial_state(repo_full_name, query),
         config={"configurable": {"vector_store": store}, "recursion_limit": 50},
@@ -115,6 +116,7 @@ async def stream_query(store: VectorStore, repo_full_name: str, query: str) -> A
             summary["chunks_considered"] += len(update.get("retrieved_chunks", [])) + len(update.get("traversed_chunks", []))
             if node in ("synthesizer", "architecture"):
                 summary["final_answer"], summary["citations"] = update["final_answer"], update["citations"]
+                summary["visualization"] = update.get("visualization")
             yield {"event": "status", "data": _stage_event(node, update)}
     yield {"event": "done", "data": summary}
 
@@ -132,4 +134,5 @@ async def run_query(store: VectorStore, repo_full_name: str, query: str) -> dict
         "intent": final["intent"],
         "iterations": final["iteration"],
         "chunks_considered": len(final["retrieved_chunks"]) + len(final["traversed_chunks"]),
+        "visualization": final.get("visualization"),
     }

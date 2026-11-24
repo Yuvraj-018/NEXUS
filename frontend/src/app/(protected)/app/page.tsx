@@ -128,11 +128,11 @@ export default function Workspace() {
   return (
     <div className="flex h-svh overflow-hidden bg-background">
       <div className="hidden md:block">
-        <Sidebar repos={repos ?? []} loading={repos === null} selectedId={selectedId} loadError={loadError} onSelect={selectRepo} onAdded={async (id) => { await refresh(); selectRepo(id); }} />
+        <Sidebar repos={repos ?? []} loading={repos === null} selectedId={selectedId} loadError={loadError} onSelect={selectRepo} onIndexed={refresh} />
       </div>
       {drawerOpen && (
         <div className="fixed inset-0 z-40 flex md:hidden">
-          <Sidebar repos={repos ?? []} loading={repos === null} selectedId={selectedId} loadError={loadError} onSelect={selectRepo} onAdded={async (id) => { await refresh(); selectRepo(id); }} />
+          <Sidebar repos={repos ?? []} loading={repos === null} selectedId={selectedId} loadError={loadError} onSelect={selectRepo} onIndexed={refresh} />
           <button type="button" aria-label="Close menu" className="flex-1 bg-black/70" onClick={() => setDrawerOpen(false)} />
         </div>
       )}

@@ -28,6 +28,7 @@ class AgentState(TypedDict):
     # Output
     final_answer: str
     citations: list[dict]
+    visualization: dict | None  # set only by the architecture node: {"type": "architecture_graph", "data": ...}
 
 
 def all_chunks(state: AgentState) -> list[dict]:

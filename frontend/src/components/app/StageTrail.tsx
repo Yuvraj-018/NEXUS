@@ -32,7 +32,7 @@ function describe(stage: StageEvent): string {
     case "synthesis":
       return "Answer complete";
     case "architecture":
-      return "Grouped symbols into modules and drew their imports and calls (no LLM involved)";
+      return "Grouped symbols into modules, linked their imports and calls, summarised the result";
   }
 }
 

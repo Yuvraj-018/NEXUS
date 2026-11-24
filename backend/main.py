@@ -30,6 +30,8 @@ from core.exceptions import (
 from core.logging import get_logger, setup_logging
 from github_app.auth import get_repo_installation_id
 from github_app.client import GitHubClient
+from github_app.user_repos import invalidate_user_repos
+from github_app.user_repos import router as github_repos_router
 from github_app.webhooks import router as webhook_router
 from indexing.ast_parser import spec_for_path
 from indexing.cloner import checkout_dir
@@ -75,6 +77,7 @@ app.add_middleware(
 # Unauthenticated by design: /webhook is authenticated by its HMAC signature, /auth/* is the sign-in flow.
 app.include_router(webhook_router)
 app.include_router(auth_router)
+app.include_router(github_repos_router)
 
 _STATUS_FOR: list[tuple[type[CodeAgentError], int]] = [
     (AuthError, 401),
@@ -129,6 +132,7 @@ class QueryResponse(BaseModel):
     iterations: int
     chunks_considered: int
     latency_ms: int
+    visualization: dict[str, Any] | None = None  # set only for the architecture intent
 
 
 async def _accessible_repo(db: PostgresClient, repo_id: UUID, user: SessionData) -> dict[str, Any]:
@@ -160,6 +164,8 @@ async def trigger_indexing(
         repo = await db.upsert_repo(github_id, full_name, installation_id, default_branch)
     job_id = await db.create_job(str(repo["id"]), "manual")
     await asyncio.to_thread(index_repo_task.delay, str(repo["id"]), job_id)
+    # The repo browser's cached GitHub list may predate this repo's install; refetch on next open.
+    await invalidate_user_repos(user.user_id)
     return {"repo_id": str(repo["id"]), "job_id": job_id, "status": "queued"}
 
 
