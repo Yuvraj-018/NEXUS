@@ -15,6 +15,33 @@ export interface Repo {
   installation_id: number | null;
 }
 
+/** A repository from the user's GitHub account, as the repo browser lists it. */
+export interface GitHubRepo {
+  full_name: string;
+  name: string;
+  owner: string;
+  private: boolean;
+  language: string | null;
+  description: string | null;
+  updated_at: string | null;
+  html_url: string;
+  default_branch: string | null;
+  installation_id: number | null;
+  indexed: boolean;
+  repo_id: string | null;
+  index_status: IndexStatus | null;
+  chunk_count: number;
+}
+
+export interface GitHubRepoList {
+  installed: GitHubRepo[];
+  available: GitHubRepo[];
+  /** "stale" means GitHub rate-limited the refresh and an older copy was served. */
+  source: "github" | "cache" | "stale";
+  fetched_at: number;
+  truncated: boolean;
+}
+
 export interface Citation {
   file_path: string;
   start_line: number;
@@ -110,11 +137,27 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 
 export const listRepos = () => request<Repo[]>("/api/repos");
 
-export const indexRepo = (repo_full_name: string) =>
+export const indexRepo = (repo_full_name: string, installation_id?: number | null) =>
   request<{ repo_id: string; job_id: string }>("/api/repos/index", {
     method: "POST",
-    body: JSON.stringify({ repo_full_name }),
+    body: JSON.stringify({ repo_full_name, installation_id: installation_id ?? null }),
   });
+
+export interface IndexJob {
+  id: string;
+  status: "queued" | "running" | "complete" | "failed";
+  error_message: string | null;
+}
+
+/** `jobs` is newest first. */
+export const getRepoStatus = (repoId: string) =>
+  request<{ repo: Repo; jobs: IndexJob[] }>(`/api/repos/${repoId}/status`);
+
+export const listGitHubRepos = (refresh = false) =>
+  request<GitHubRepoList>(`/api/github/repos${refresh ? "?refresh=true" : ""}`);
+
+export const getInstallUrl = (repo_full_name: string) =>
+  request<{ url: string }>(`/api/github/install-url?repo_full_name=${encodeURIComponent(repo_full_name)}`);
 
 export const getFile = (repoId: string, path: string) =>
   request<RepoFile>(`/api/repos/${repoId}/file?path=${encodeURIComponent(path)}`);
